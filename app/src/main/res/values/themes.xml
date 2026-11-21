@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.BlueWhale" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#061A33</item>
+        <item name="android:navigationBarColor">#061A33</item>
+        <item name="android:windowBackground">#061A33</item>
+    </style>
+</resources>
