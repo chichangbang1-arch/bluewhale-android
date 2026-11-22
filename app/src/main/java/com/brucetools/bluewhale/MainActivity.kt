@@ -182,7 +182,11 @@ class MainActivity : ComponentActivity() {
             if (tasks.isEmpty()) {
                 Text("还没有任务。", color = InkSoft, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp))
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+            // 新任务加在最前面：任务数变多时自动滚回顶部，让用户马上看到刚加的任务
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+            val newestId = tasks.firstOrNull()?.id
+            LaunchedEffect(newestId) { if (newestId != null) listState.animateScrollToItem(0) }
+            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(tasks, key = { it.id }) { t -> TaskRow(t) }
             }
         }
