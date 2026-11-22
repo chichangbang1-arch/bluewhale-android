@@ -20,6 +20,14 @@ android {
     }
 
     signingConfigs {
+        // 固定的调试签名：CI 每次新开机器都会生成新的 debug key，导致新包无法覆盖安装旧包。
+        // 这里统一用仓库里的 keystore/ci-debug.keystore（仅用于测试包；正式发布请配置下面的 release 密钥）。
+        getByName("debug") {
+            storeFile = rootProject.file("keystore/ci-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         // Release key comes from CI secrets; without them the release build falls back to the debug key.
         create("release") {
             val ks = System.getenv("BW_KEYSTORE_FILE")
