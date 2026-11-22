@@ -149,8 +149,13 @@ object Douyin {
                     override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
                         val u = req.url.toString()
                         if (intercepted.isEmpty() && "/aweme/v1/play" in u) intercepted = u
-                        if (canDisableXrw) return null
-                        return proxyWithoutXrw(req, ua)
+                        val p = req.url.path.orEmpty()
+                        val isApi = "/api/" in p || "/aweme/" in p
+                        if (isApi && req.method != "GET") Log.i(TAG, "page ${req.method} ${req.url.host}$p (not proxied)")
+                        // 不完全信任开关结果（实测 WebView 109 报告支持但页面仍报错），抖音域名的 GET 一律代发
+                        val r = proxyWithoutXrw(req, ua)
+                        if (isApi) Log.i(TAG, "page ${req.method} ${req.url.host}$p -> ${r?.statusCode ?: "webview"}")
+                        return r
                     }
                 }
                 web.loadUrl(page)
