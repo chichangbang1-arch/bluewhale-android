@@ -77,6 +77,16 @@ object Douyin {
                     userAgentString = ua
                 }
                 web.webViewClient = object : WebViewClient() {
+                    // 分享页会自动尝试唤起抖音 App（snssdk1128:// 等），WebView 打不开就会显示错误页，这里直接拦掉
+                    override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                        val scheme = req.url.scheme?.lowercase()
+                        return scheme != "http" && scheme != "https"
+                    }
+
+                    override fun onReceivedError(view: WebView, req: WebResourceRequest, err: android.webkit.WebResourceError) {
+                        if (req.isForMainFrame) Log.w(TAG, "load error ${err.errorCode} ${err.description} for ${req.url}")
+                    }
+
                     override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
                         val u = req.url.toString()
                         if (intercepted.isEmpty() && "/aweme/v1/play" in u) intercepted = u
