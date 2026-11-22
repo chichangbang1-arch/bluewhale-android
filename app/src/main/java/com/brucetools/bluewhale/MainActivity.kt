@@ -195,7 +195,7 @@ class MainActivity : ComponentActivity() {
                     TaskStatus.QUEUED -> Text("排队中", color = InkSoft, fontSize = 12.sp)
                     TaskStatus.RUNNING -> {
                         LinearProgressIndicator(progress = { t.progress / 100f }, modifier = Modifier.fillMaxWidth(), color = Cyan)
-                        Text(if (t.progress > 0f) "下载中 ${"%.0f".format(t.progress)}%" else "解析中…", color = InkSoft, fontSize = 12.sp)
+                        Text(if (t.progress > 0f) "下载中 ${"%.0f".format(t.progress)}%" else if (t.line.startsWith("正在打开抖音")) t.line else "解析中…", color = InkSoft, fontSize = 12.sp)
                     }
                     TaskStatus.DONE -> Text("已完成 · ${if (t.kind == Kind.AUDIO) "音频" else "视频"}", color = Good, fontSize = 12.sp)
                     TaskStatus.FAILED -> Text("失败：${t.error}", color = Bad, fontSize = 12.sp)
@@ -208,7 +208,7 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = { openFile(t, true) }) { Text("分享") }
                         }
                         TaskStatus.RUNNING, TaskStatus.QUEUED -> TextButton(onClick = {
-                            if (t.status == TaskStatus.RUNNING) YoutubeDL.getInstance().destroyProcessById(t.id)
+                            if (t.status == TaskStatus.RUNNING) Downloader.cancel(t.id)
                             else app.tasks.update(t.id) { it.copy(status = TaskStatus.CANCELED) }
                         }) { Text("取消") }
                         TaskStatus.FAILED, TaskStatus.CANCELED -> TextButton(onClick = {

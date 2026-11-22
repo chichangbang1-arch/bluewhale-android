@@ -16,9 +16,34 @@ fun extractUrl(text: String): String? =
 object Downloader {
     const val SUBDIR = "BlueWhale"
 
+    /** 用户点了“取消”（抖音这类不走 yt-dlp 进程的下载用这个标记）。 */
+    class Canceled : Exception("已取消")
+    private val canceled = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    fun cancel(id: String) {
+        canceled.add(id)
+        runCatching { YoutubeDL.getInstance().destroyProcessById(id) }
+    }
+
     /** 下载一个任务；成功返回 (文件 Uri, 文件名, mime)，失败抛 Exception（message 是给用户看的中文）。 */
-    fun run(context: Context, task: DownloadTask, onProgress: (Float, String) -> Unit): Triple<Uri, String, String> {
+    suspend fun run(context: Context, task: DownloadTask, onProgress: (Float, String) -> Unit): Triple<Uri, String, String> {
         val work = File(context.cacheDir, "dl/${task.id}").apply { deleteRecursively(); mkdirs() }
+        canceled.remove(task.id)
+        if (Douyin.isDouyin(task.url) && task.kind == Kind.VIDEO) {
+            try {
+                onProgress(0f, "正在打开抖音页面…")
+                val r = Douyin.resolve(context, task.url)
+                if (task.id in canceled) throw Canceled()
+                val f = Douyin.download(r, work, { task.id in canceled }, onProgress)
+                return finish(context, work, f)
+            } catch (e: Canceled) {
+                work.deleteRecursively(); throw e
+            } catch (e: Exception) {
+                work.deleteRecursively()
+                android.util.Log.w(BlueWhaleApp.TAG, "douyin failed for ${task.url}", e)
+                throw Exception(e.message?.takeIf { it.any { ch -> ch.code > 127 } } ?: ("抖音下载失败：" + (e.message ?: e.javaClass.simpleName)))
+            }
+        }
         val req = YoutubeDLRequest(task.url).apply {
             addOption("--no-playlist")
             addOption("--no-mtime")
@@ -45,12 +70,17 @@ object Downloader {
             throw e
         } catch (e: YoutubeDLException) {
             work.deleteRecursively()
+            android.util.Log.w(BlueWhaleApp.TAG, "yt-dlp failed for ${task.url}: ${e.message}")
             throw Exception(friendlyError(e.message ?: ""))
         }
         val out = work.listFiles()
             ?.filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
             ?.maxByOrNull { it.length() }
             ?: run { work.deleteRecursively(); throw Exception("下载结束但没有找到文件，请重试") }
+        return finish(context, work, out)
+    }
+
+    private fun finish(context: Context, work: File, out: File): Triple<Uri, String, String> {
         val mime = when (out.extension.lowercase()) {
             "mp4" -> "video/mp4"; "m4a" -> "audio/mp4"; "webm" -> "video/webm"
             "mp3" -> "audio/mpeg"; "mkv" -> "video/x-matroska"; else -> "application/octet-stream"
@@ -87,6 +117,9 @@ object Downloader {
         val t = raw.lowercase()
         return when {
             "unsupported url" in t -> "暂不支持这个链接"
+            "fresh cookies" in t -> "抖音拒绝了这次请求，请重试；如果一直失败，请用抖音 App「分享 → 复制链接」后再粘贴"
+            "geo-restricted" in t || "geo restricted" in t || "not available in your country" in t ||
+                "your country" in t -> "这个视频在当前地区看不了（地区限制），或已被删除"
             "sign in to confirm" in t || "not a bot" in t -> "YouTube 要求验证，请稍后再试或换个网络"
             "http error 403" in t || "http error 412" in t -> "网站拒绝了请求（风控），请稍后再试"
             "http error 404" in t || "video unavailable" in t || "not available" in t -> "视频不存在或已删除"

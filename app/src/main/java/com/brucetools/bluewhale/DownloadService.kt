@@ -66,6 +66,8 @@ class DownloadService : Service() {
                 app.tasks.update(task.id) {
                     it.copy(status = TaskStatus.DONE, progress = 100f, title = name, fileUri = uri.toString(), mime = mime, line = "")
                 }
+            } catch (e: Downloader.Canceled) {
+                app.tasks.update(task.id) { it.copy(status = TaskStatus.CANCELED, line = "") }
             } catch (e: YoutubeDL.CanceledException) {
                 app.tasks.update(task.id) { it.copy(status = TaskStatus.CANCELED, line = "") }
             } catch (e: Exception) {

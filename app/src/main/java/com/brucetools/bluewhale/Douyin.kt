@@ -1,0 +1,166 @@
+package com.brucetools.bluewhale
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.coroutines.resume
+
+/**
+ * 抖音：yt-dlp 的抖音解析现在要“新鲜 cookie”才能用，基本都会失败。
+ * 这里改为在后台 WebView 里打开抖音的公开分享页（和用手机浏览器打开分享链接一样），
+ * 读出页面自己正在播放的视频地址，再直接下载这个文件。
+ */
+object Douyin {
+    private const val TAG = "BlueWhale-Douyin"
+
+    fun isDouyin(url: String): Boolean {
+        val host = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull() ?: return false
+        return host == "douyin.com" || host.endsWith(".douyin.com") || host.endsWith("iesdouyin.com")
+    }
+
+    class Resolved(val title: String, val videoUrl: String, val id: String, val userAgent: String)
+
+    /** 抖音链接 → 视频 id（短链 v.douyin.com 会先跟随跳转）。 */
+    private fun videoId(url: String, ua: String): String? {
+        fun pick(u: String) = Regex("""(?:/video/|/note/|modal_id=|item_ids=|/share/video/)(\d{8,})""").find(u)?.groupValues?.get(1)
+        pick(url)?.let { return it }
+        var cur = url
+        repeat(6) {
+            val c = (URL(cur).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15000; readTimeout = 15000
+                setRequestProperty("User-Agent", ua)
+            }
+            try {
+                val loc = c.getHeaderField("Location") ?: return pick(cur)
+                cur = URL(URL(cur), loc).toString()
+                pick(cur)?.let { return it }
+            } finally { c.disconnect() }
+        }
+        return null
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    suspend fun resolve(context: Context, url: String): Resolved {
+        val ua = withContext(Dispatchers.Main) {
+            WebSettings.getDefaultUserAgent(context).replace("; wv", "")
+        }
+        val id = withContext(Dispatchers.IO) { runCatching { videoId(url, ua) }.getOrNull() }
+            ?: throw Exception("没能从链接里找到抖音视频编号，请在抖音里点「分享 → 复制链接」再粘贴")
+        val page = "https://www.iesdouyin.com/share/video/$id/"
+
+        var title = ""
+        var src = ""
+        withContext(Dispatchers.Main) {
+            val web = WebView(context.applicationContext)
+            var intercepted = ""
+            try {
+                web.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    mediaPlaybackRequiresUserGesture = true
+                    userAgentString = ua
+                }
+                web.webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
+                        val u = req.url.toString()
+                        if (intercepted.isEmpty() && "/aweme/v1/play" in u) intercepted = u
+                        return null
+                    }
+                }
+                web.loadUrl(page)
+                withTimeoutOrNull(30_000) {
+                    while (true) {
+                        delay(700)
+                        val raw = suspendCancellableCoroutine<String> { cont ->
+                            web.evaluateJavascript(
+                                """(function(){var v=document.querySelector('video');
+                                  return JSON.stringify({t:document.title||'',s:v?(v.currentSrc||v.src||''):''});})()"""
+                            ) { cont.resume(it ?: "") }
+                        }
+                        val o = runCatching { JSONObject(JSONObject("{\"x\":$raw}").getString("x")) }.getOrNull()
+                        title = o?.optString("t").orEmpty()
+                        src = o?.optString("s").orEmpty().ifEmpty { intercepted }
+                        if (src.startsWith("http")) break
+                    }
+                }
+            } finally {
+                web.stopLoading(); web.destroy()
+            }
+        }
+        if (!src.startsWith("http")) {
+            Log.w(TAG, "no video src for $page, title=$title")
+            throw Exception("抖音页面里没有找到视频（可能是图文、已删除或仅自己可见）")
+        }
+        title = title.removeSuffix(" - 抖音").trim().ifEmpty { "抖音视频" }
+        Log.i(TAG, "resolved $id -> $src")
+        return Resolved(title, src, id, ua)
+    }
+
+    /** 优先无水印地址，不行就用页面里的地址。返回能拿到视频的那个地址。 */
+    private fun pickPlayable(r: Resolved): String {
+        val vid = Uri.parse(r.videoUrl).getQueryParameter("video_id")
+        val candidates = buildList {
+            if (vid != null) add("https://aweme.snssdk.com/aweme/v1/play/?video_id=$vid&ratio=1080p&line=0")
+            if (vid != null) add("https://aweme.snssdk.com/aweme/v1/play/?video_id=$vid&ratio=720p&line=0")
+            add(r.videoUrl)
+        }
+        for (u in candidates) {
+            val ok = runCatching {
+                val c = open(u, r.userAgent).apply { setRequestProperty("Range", "bytes=0-1") }
+                try { c.responseCode in 200..299 && (c.contentType ?: "").startsWith("video") } finally { c.disconnect() }
+            }.getOrDefault(false)
+            if (ok) return u
+        }
+        return r.videoUrl
+    }
+
+    private fun open(u: String, ua: String) = (URL(u).openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects = true
+        connectTimeout = 20000; readTimeout = 30000
+        setRequestProperty("User-Agent", ua)
+        setRequestProperty("Referer", "https://www.douyin.com/")
+    }
+
+    /** 下载到 dir，返回文件。isCanceled 为 true 时抛 Downloader.Canceled。 */
+    fun download(r: Resolved, dir: File, isCanceled: () -> Boolean, onProgress: (Float, String) -> Unit): File {
+        val url = pickPlayable(r)
+        val safe = r.title.replace(Regex("""[\\/:*?"<>|\r\n\t]"""), "_").take(80).trim().ifEmpty { "douyin" }
+        val out = File(dir, "$safe [${r.id}].mp4")
+        val c = open(url, r.userAgent)
+        try {
+            if (c.responseCode !in 200..299) throw Exception("抖音视频地址打不开（HTTP ${c.responseCode}），请稍后再试")
+            val total = c.contentLengthLong
+            var done = 0L
+            val buf = ByteArray(1 shl 16)
+            c.inputStream.use { input ->
+                out.outputStream().use { o ->
+                    while (true) {
+                        if (isCanceled()) throw Downloader.Canceled()
+                        val n = input.read(buf); if (n < 0) break
+                        o.write(buf, 0, n); done += n
+                        val p = if (total > 0) done * 100f / total else 0f
+                        onProgress(p, "抖音 ${done / 1024 / 1024}MB")
+                    }
+                }
+            }
+        } finally { c.disconnect() }
+        if (out.length() == 0L) throw Exception("抖音视频下载结果为空，请重试")
+        return out
+    }
+}
