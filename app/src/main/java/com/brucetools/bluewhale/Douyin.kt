@@ -9,6 +9,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -55,6 +57,46 @@ object Douyin {
         return null
     }
 
+    /**
+     * 旧版 WebView 关不掉 X-Requested-With：抖音相关域名的 GET 请求由我们自己发（不带这个头），
+     * cookie 与 WebView 共用。视频/非 GET/其他域名照旧交给 WebView。
+     */
+    private fun proxyWithoutXrw(req: WebResourceRequest, ua: String): WebResourceResponse? {
+        val uri = req.url
+        val host = uri.host?.lowercase() ?: return null
+        if (req.method != "GET" || (uri.scheme != "https" && uri.scheme != "http")) return null
+        if (!(host.endsWith("douyin.com") || host.endsWith("iesdouyin.com") || host.endsWith("zijieapi.com") ||
+              host.endsWith("douyinstatic.com") || host.endsWith("bytedance.com") || host.endsWith("snssdk.com"))) return null
+        if ("/aweme/v1/play" in uri.path.orEmpty()) return null
+        val cm = android.webkit.CookieManager.getInstance()
+        return runCatching {
+            val c = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 15000; readTimeout = 20000
+                for ((k, v) in req.requestHeaders) {
+                    if (!k.equals("X-Requested-With", true) && !k.equals("Accept-Encoding", true)) setRequestProperty(k, v)
+                }
+                setRequestProperty("User-Agent", ua)
+                cm.getCookie(uri.toString())?.let { setRequestProperty("Cookie", it) }
+            }
+            val code = c.responseCode
+            c.headerFields["Set-Cookie"]?.forEach { cm.setCookie(c.url.toString(), it) }
+            if (code in 300..399) { c.disconnect(); return null }
+            val ct = c.contentType ?: "application/octet-stream"
+            val mime = ct.substringBefore(';').trim()
+            val charset = Regex("""charset=([\w-]+)""", RegexOption.IGNORE_CASE).find(ct)?.groupValues?.get(1)
+            val headers = mutableMapOf<String, String>()
+            for ((k, v) in c.headerFields) {
+                if (k == null || v.isNullOrEmpty()) continue
+                if (k.equals("Content-Encoding", true) || k.equals("Content-Length", true) ||
+                    k.equals("Transfer-Encoding", true) || k.equals("Set-Cookie", true)) continue
+                headers[k] = v.joinToString(", ")
+            }
+            val body = if (code >= 400) (c.errorStream ?: java.io.ByteArrayInputStream(ByteArray(0))) else c.inputStream
+            WebResourceResponse(mime, charset, code, c.responseMessage?.ifBlank { null } ?: "OK", headers, body)
+        }.onFailure { Log.w(TAG, "proxy failed $uri: $it") }.getOrNull()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun resolve(context: Context, url: String): Resolved {
         val ua = withContext(Dispatchers.Main) {
@@ -81,6 +123,14 @@ object Douyin {
                 android.webkit.CookieManager.getInstance().apply {
                     setAcceptCookie(true); setAcceptThirdPartyCookies(web, true)
                 }
+                // 关键：WebView 默认给每个请求加 X-Requested-With: <包名>，抖音看到这个头就显示「抱歉出错了」。
+                // 新版 WebView 可以直接关掉；旧版 WebView 关不掉的，由下面 shouldInterceptRequest 代发请求去掉它。
+                val canDisableXrw = runCatching {
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                        WebSettingsCompat.setRequestedWithHeaderOriginAllowList(web.settings, emptySet()); true
+                    } else false
+                }.getOrDefault(false)
+                Log.i(TAG, "X-Requested-With disabled by WebView API: $canDisableXrw")
                 web.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView, url: String) {
                         Log.i(TAG, "page finished $url")
@@ -99,7 +149,8 @@ object Douyin {
                     override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
                         val u = req.url.toString()
                         if (intercepted.isEmpty() && "/aweme/v1/play" in u) intercepted = u
-                        return null
+                        if (canDisableXrw) return null
+                        return proxyWithoutXrw(req, ua)
                     }
                 }
                 web.loadUrl(page)

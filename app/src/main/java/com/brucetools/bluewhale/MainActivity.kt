@@ -147,6 +147,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val focus = androidx.compose.ui.platform.LocalFocusManager.current
+            val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
             Surface(color = Card, shape = RoundedCornerShape(14.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -166,7 +168,7 @@ class MainActivity : ComponentActivity() {
                         Button(onClick = {
                             val u = extractUrl(url)
                             if (u == null) Toast.makeText(this@MainActivity, "没有找到链接", Toast.LENGTH_SHORT).show()
-                            else { enqueue(u, kind); url = "" }
+                            else { enqueue(u, kind); url = ""; focus.clearFocus(); keyboard?.hide() }
                         }) { Text("下载", fontWeight = FontWeight.Bold) }
                     }
                     Text("也可以在抖音、B站等 App 里点「分享」→ 选「蓝鲸下载」。文件保存在手机的“下载/BlueWhale”文件夹。",

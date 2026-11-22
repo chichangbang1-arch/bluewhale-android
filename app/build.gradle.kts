@@ -77,5 +77,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.webkit:webkit:1.12.1")   // 抖音：关闭 WebView 自动加的 X-Requested-With 头
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }
