@@ -58,7 +58,8 @@ object Douyin {
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun resolve(context: Context, url: String): Resolved {
         val ua = withContext(Dispatchers.Main) {
-            WebSettings.getDefaultUserAgent(context).replace("; wv", "")
+            // 去掉 WebView 特有的标记，让抖音按普通手机浏览器处理
+            WebSettings.getDefaultUserAgent(context).replace("; wv", "").replace("Version/4.0 ", "")
         }
         val id = withContext(Dispatchers.IO) { runCatching { videoId(url, ua) }.getOrNull() }
             ?: throw Exception("没能从链接里找到抖音视频编号，请在抖音里点「分享 → 复制链接」再粘贴")
@@ -66,6 +67,7 @@ object Douyin {
 
         var title = ""
         var src = ""
+        var diag = ""
         withContext(Dispatchers.Main) {
             val web = WebView(context.applicationContext)
             var intercepted = ""
@@ -76,7 +78,14 @@ object Douyin {
                     mediaPlaybackRequiresUserGesture = true
                     userAgentString = ua
                 }
+                android.webkit.CookieManager.getInstance().apply {
+                    setAcceptCookie(true); setAcceptThirdPartyCookies(web, true)
+                }
                 web.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, url: String) {
+                        Log.i(TAG, "page finished $url")
+                    }
+
                     // 分享页会自动尝试唤起抖音 App（snssdk1128:// 等），WebView 打不开就会显示错误页，这里直接拦掉
                     override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                         val scheme = req.url.scheme?.lowercase()
@@ -94,17 +103,21 @@ object Douyin {
                     }
                 }
                 web.loadUrl(page)
-                withTimeoutOrNull(30_000) {
+                withTimeoutOrNull(45_000) {
                     while (true) {
                         delay(700)
                         val raw = suspendCancellableCoroutine<String> { cont ->
                             web.evaluateJavascript(
                                 """(function(){var v=document.querySelector('video');
-                                  return JSON.stringify({t:document.title||'',s:v?(v.currentSrc||v.src||''):''});})()"""
+                                  var r=(performance.getEntriesByType('resource')||[]).map(function(e){return e.name});
+                                  var p=r.filter(function(n){return n.indexOf('/aweme/v1/play')>=0})[0]||'';
+                                  return JSON.stringify({t:document.title||'',s:v?(v.currentSrc||v.src||''):p,
+                                    d:document.readyState+' url='+location.href+' res='+r.length+' api='+r.filter(function(n){return n.indexOf('/api/')>=0||n.indexOf('/aweme/')>=0}).map(function(n){return n.split('?')[0]}).join(',')+' body='+((document.body&&document.body.innerText)||'').slice(0,160).replace(/\s+/g,' ')});})()"""
                             ) { cont.resume(it ?: "") }
                         }
                         val o = runCatching { JSONObject(JSONObject("{\"x\":$raw}").getString("x")) }.getOrNull()
                         title = o?.optString("t").orEmpty()
+                        diag = o?.optString("d").orEmpty()
                         src = o?.optString("s").orEmpty().ifEmpty { intercepted }
                         if (src.startsWith("http")) break
                     }
@@ -114,7 +127,7 @@ object Douyin {
             }
         }
         if (!src.startsWith("http")) {
-            Log.w(TAG, "no video src for $page, title=$title")
+            Log.w(TAG, "no video src for $page, title=$title diag=$diag")
             throw Exception("抖音页面里没有找到视频（可能是图文、已删除或仅自己可见）")
         }
         title = title.removeSuffix(" - 抖音").trim().ifEmpty { "抖音视频" }
