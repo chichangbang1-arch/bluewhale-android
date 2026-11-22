@@ -1,34 +1,28 @@
 package com.brucetools.bluewhale
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import android.util.Log
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import kotlin.coroutines.resume
 
 /**
- * 抖音：yt-dlp 的抖音解析现在要“新鲜 cookie”才能用，基本都会失败。
- * 这里改为在后台 WebView 里打开抖音的公开分享页（和用手机浏览器打开分享链接一样），
- * 读出页面自己正在播放的视频地址，再直接下载这个文件。
+ * 抖音：yt-dlp 的抖音解析要“新鲜 cookie”，基本都会失败。
+ * 做法（2026-11 在模拟器上验证）：
+ *  1. 向字节的游客接口申请一个匿名 cookie ttwid（不需要登录）；
+ *  2. 带着 ttwid 请求公开分享页 www.iesdouyin.com/share/video/<id>/，
+ *     页面里的 window._ROUTER_DATA 直接带有标题和视频地址；
+ *  3. 优先下载无水印地址，不行再用页面给的地址。
+ * 不带 ttwid 时分享页没有视频数据；用 WebView 打开还会因为 X-Requested-With 头被拒。
  */
 object Douyin {
     private const val TAG = "BlueWhale-Douyin"
+    private const val UA = "Mozilla/5.0 (Linux; Android 13; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
+    private const val PREF = "douyin"
 
     fun isDouyin(url: String): Boolean {
         val host = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull() ?: return false
@@ -37,16 +31,16 @@ object Douyin {
 
     class Resolved(val title: String, val videoUrl: String, val id: String, val userAgent: String)
 
-    /** 抖音链接 → 视频 id（短链 v.douyin.com 会先跟随跳转）。 */
-    private fun videoId(url: String, ua: String): String? {
-        fun pick(u: String) = Regex("""(?:/video/|/note/|modal_id=|item_ids=|/share/video/)(\d{8,})""").find(u)?.groupValues?.get(1)
+    /** 抖音链接 → 作品 id（短链 v.douyin.com 会先跟随跳转）。 */
+    private fun videoId(url: String): String? {
+        fun pick(u: String) = Regex("""(?:/video/|/note/|/slides/|modal_id=|item_ids=|/share/video/|/share/note/)(\d{8,})""").find(u)?.groupValues?.get(1)
         pick(url)?.let { return it }
         var cur = url
         repeat(6) {
             val c = (URL(cur).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 15000; readTimeout = 15000
-                setRequestProperty("User-Agent", ua)
+                setRequestProperty("User-Agent", UA)
             }
             try {
                 val loc = c.getHeaderField("Location") ?: return pick(cur)
@@ -57,138 +51,69 @@ object Douyin {
         return null
     }
 
-    /**
-     * 旧版 WebView 关不掉 X-Requested-With：抖音相关域名的 GET 请求由我们自己发（不带这个头），
-     * cookie 与 WebView 共用。视频/非 GET/其他域名照旧交给 WebView。
-     */
-    private fun proxyWithoutXrw(req: WebResourceRequest, ua: String): WebResourceResponse? {
-        val uri = req.url
-        val host = uri.host?.lowercase() ?: return null
-        if (req.method != "GET" || (uri.scheme != "https" && uri.scheme != "http")) return null
-        if (!(host.endsWith("douyin.com") || host.endsWith("iesdouyin.com") || host.endsWith("zijieapi.com") ||
-              host.endsWith("douyinstatic.com") || host.endsWith("bytedance.com") || host.endsWith("snssdk.com"))) return null
-        if ("/aweme/v1/play" in uri.path.orEmpty()) return null
-        val cm = android.webkit.CookieManager.getInstance()
-        return runCatching {
-            val c = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 15000; readTimeout = 20000
-                for ((k, v) in req.requestHeaders) {
-                    if (!k.equals("X-Requested-With", true) && !k.equals("Accept-Encoding", true)) setRequestProperty(k, v)
-                }
-                setRequestProperty("User-Agent", ua)
-                cm.getCookie(uri.toString())?.let { setRequestProperty("Cookie", it) }
+    /** 申请匿名游客 cookie ttwid。 */
+    private fun registerTtwid(): String {
+        val c = (URL("https://ttwid.bytedance.com/ttwid/union/register/").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; doOutput = true
+            connectTimeout = 15000; readTimeout = 15000
+            setRequestProperty("User-Agent", UA)
+            setRequestProperty("Content-Type", "application/json")
+        }
+        try {
+            c.outputStream.use {
+                it.write("""{"region":"cn","aid":1768,"needFid":false,"service":"www.ixigua.com","migrate_info":{"ticket":"","source":"node"},"cbUrlProtocol":"https","union":true}""".toByteArray())
             }
-            val code = c.responseCode
-            c.headerFields["Set-Cookie"]?.forEach { cm.setCookie(c.url.toString(), it) }
-            if (code in 300..399) { c.disconnect(); return null }
-            val ct = c.contentType ?: "application/octet-stream"
-            val mime = ct.substringBefore(';').trim()
-            val charset = Regex("""charset=([\w-]+)""", RegexOption.IGNORE_CASE).find(ct)?.groupValues?.get(1)
-            val headers = mutableMapOf<String, String>()
-            for ((k, v) in c.headerFields) {
-                if (k == null || v.isNullOrEmpty()) continue
-                if (k.equals("Content-Encoding", true) || k.equals("Content-Length", true) ||
-                    k.equals("Transfer-Encoding", true) || k.equals("Set-Cookie", true)) continue
-                headers[k] = v.joinToString(", ")
-            }
-            val body = if (code >= 400) (c.errorStream ?: java.io.ByteArrayInputStream(ByteArray(0))) else c.inputStream
-            WebResourceResponse(mime, charset, code, c.responseMessage?.ifBlank { null } ?: "OK", headers, body)
-        }.onFailure { Log.w(TAG, "proxy failed $uri: $it") }.getOrNull()
+            c.responseCode
+            val tt = c.headerFields.entries.filter { it.key.equals("Set-Cookie", true) }.flatMap { it.value }
+                .firstNotNullOfOrNull { Regex("""ttwid=([^;]+)""").find(it)?.groupValues?.get(1) }
+            return tt ?: throw Exception("抖音游客身份申请失败（HTTP ${c.responseCode}），请稍后再试")
+        } finally { c.disconnect() }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    suspend fun resolve(context: Context, url: String): Resolved {
-        val ua = withContext(Dispatchers.Main) {
-            // 去掉 WebView 特有的标记，让抖音按普通手机浏览器处理
-            WebSettings.getDefaultUserAgent(context).replace("; wv", "").replace("Version/4.0 ", "")
+    private fun fetchPage(id: String, ttwid: String): String {
+        val c = (URL("https://www.iesdouyin.com/share/video/$id/").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000; readTimeout = 20000
+            setRequestProperty("User-Agent", UA)
+            setRequestProperty("Cookie", "ttwid=$ttwid")
         }
-        val id = withContext(Dispatchers.IO) { runCatching { videoId(url, ua) }.getOrNull() }
-            ?: throw Exception("没能从链接里找到抖音视频编号，请在抖音里点「分享 → 复制链接」再粘贴")
-        val page = "https://www.iesdouyin.com/share/video/$id/"
+        try {
+            if (c.responseCode !in 200..299) throw Exception("抖音分享页打不开（HTTP ${c.responseCode}）")
+            return c.inputStream.bufferedReader().readText()
+        } finally { c.disconnect() }
+    }
 
-        var title = ""
-        var src = ""
-        var diag = ""
-        withContext(Dispatchers.Main) {
-            val web = WebView(context.applicationContext)
-            var intercepted = ""
-            try {
-                web.settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    mediaPlaybackRequiresUserGesture = true
-                    userAgentString = ua
-                }
-                android.webkit.CookieManager.getInstance().apply {
-                    setAcceptCookie(true); setAcceptThirdPartyCookies(web, true)
-                }
-                // 关键：WebView 默认给每个请求加 X-Requested-With: <包名>，抖音看到这个头就显示「抱歉出错了」。
-                // 新版 WebView 可以直接关掉；旧版 WebView 关不掉的，由下面 shouldInterceptRequest 代发请求去掉它。
-                val canDisableXrw = runCatching {
-                    if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-                        WebSettingsCompat.setRequestedWithHeaderOriginAllowList(web.settings, emptySet()); true
-                    } else false
-                }.getOrDefault(false)
-                Log.i(TAG, "X-Requested-With disabled by WebView API: $canDisableXrw")
-                web.webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView, url: String) {
-                        Log.i(TAG, "page finished $url")
-                    }
-
-                    // 分享页会自动尝试唤起抖音 App（snssdk1128:// 等），WebView 打不开就会显示错误页，这里直接拦掉
-                    override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
-                        val scheme = req.url.scheme?.lowercase()
-                        return scheme != "http" && scheme != "https"
-                    }
-
-                    override fun onReceivedError(view: WebView, req: WebResourceRequest, err: android.webkit.WebResourceError) {
-                        if (req.isForMainFrame) Log.w(TAG, "load error ${err.errorCode} ${err.description} for ${req.url}")
-                    }
-
-                    override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
-                        val u = req.url.toString()
-                        if (intercepted.isEmpty() && "/aweme/v1/play" in u) intercepted = u
-                        val p = req.url.path.orEmpty()
-                        val isApi = "/api/" in p || "/aweme/" in p
-                        if (isApi && req.method != "GET") Log.i(TAG, "page ${req.method} ${req.url.host}$p (not proxied)")
-                        // 不完全信任开关结果（实测 WebView 109 报告支持但页面仍报错），抖音域名的 GET 一律代发
-                        val r = proxyWithoutXrw(req, ua)
-                        if (isApi) Log.i(TAG, "page ${req.method} ${req.url.host}$p -> ${r?.statusCode ?: "webview"}")
-                        return r
-                    }
-                }
-                web.loadUrl(page)
-                withTimeoutOrNull(45_000) {
-                    while (true) {
-                        delay(700)
-                        val raw = suspendCancellableCoroutine<String> { cont ->
-                            web.evaluateJavascript(
-                                """(function(){var v=document.querySelector('video');
-                                  var r=(performance.getEntriesByType('resource')||[]).map(function(e){return e.name});
-                                  var p=r.filter(function(n){return n.indexOf('/aweme/v1/play')>=0})[0]||'';
-                                  return JSON.stringify({t:document.title||'',s:v?(v.currentSrc||v.src||''):p,
-                                    d:document.readyState+' url='+location.href+' res='+r.length+' api='+r.filter(function(n){return n.indexOf('/api/')>=0||n.indexOf('/aweme/')>=0}).map(function(n){return n.split('?')[0]}).join(',')+' body='+((document.body&&document.body.innerText)||'').slice(0,160).replace(/\s+/g,' ')});})()"""
-                            ) { cont.resume(it ?: "") }
-                        }
-                        val o = runCatching { JSONObject(JSONObject("{\"x\":$raw}").getString("x")) }.getOrNull()
-                        title = o?.optString("t").orEmpty()
-                        diag = o?.optString("d").orEmpty()
-                        src = o?.optString("s").orEmpty().ifEmpty { intercepted }
-                        if (src.startsWith("http")) break
-                    }
-                }
-            } finally {
-                web.stopLoading(); web.destroy()
-            }
+    /** 从分享页里找出作品信息；找不到返回 null。 */
+    private fun parseItem(html: String): JSONObject? {
+        val raw = Regex("""window\._ROUTER_DATA\s*=\s*(\{.*?\})</script>""", RegexOption.DOT_MATCHES_ALL).find(html)?.groupValues?.get(1)
+            ?: return null
+        val loader = runCatching { JSONObject(raw).getJSONObject("loaderData") }.getOrNull() ?: return null
+        for (k in loader.keys()) {
+            val list = loader.optJSONObject(k)?.optJSONObject("videoInfoRes")?.optJSONArray("item_list") ?: continue
+            if (list.length() > 0) return list.getJSONObject(0)
         }
-        if (!src.startsWith("http")) {
-            Log.w(TAG, "no video src for $page, title=$title diag=$diag")
-            throw Exception("抖音页面里没有找到视频（可能是图文、已删除或仅自己可见）")
+        return null
+    }
+
+    suspend fun resolve(context: Context, url: String): Resolved = withContext(Dispatchers.IO) {
+        val id = runCatching { videoId(url) }.getOrNull()
+            ?: throw Exception("没能从链接里找到抖音作品编号，请在抖音里点「分享 → 复制链接」再粘贴")
+        val prefs = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        var item: JSONObject? = null
+        for (attempt in 0..1) {
+            val tt = prefs.getString("ttwid", null)?.takeIf { attempt == 0 }
+                ?: registerTtwid().also { prefs.edit().putString("ttwid", it).apply() }
+            item = parseItem(fetchPage(id, tt))
+            if (item != null) break
+            Log.w(TAG, "no item for $id (attempt $attempt), refreshing ttwid")
         }
-        title = title.removeSuffix(" - 抖音").trim().ifEmpty { "抖音视频" }
-        Log.i(TAG, "resolved $id -> $src")
-        return Resolved(title, src, id, ua)
+        item ?: throw Exception("抖音没有返回这个作品（可能已删除、仅自己可见，或暂时被限制），请稍后再试")
+        val images = item.optJSONArray("images")
+        if (images != null && images.length() > 0) throw Exception("这是抖音图文作品，暂时只支持下载视频")
+        val play = item.optJSONObject("video")?.optJSONObject("play_addr")?.optJSONArray("url_list")?.optString(0).orEmpty()
+        if (!play.startsWith("http")) throw Exception("抖音页面里没有找到视频地址，请稍后再试")
+        val title = item.optString("desc").trim().ifEmpty { "抖音视频" }
+        Log.i(TAG, "resolved $id -> $play")
+        Resolved(title, play, id, UA)
     }
 
     /** 优先无水印地址，不行就用页面里的地址。返回能拿到视频的那个地址。 */
