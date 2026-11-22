@@ -92,6 +92,29 @@ object Downloader {
     }
 
     /** 复制到 下载/BlueWhale（Android 10+ 的 MediaStore，不需要存储权限）。 */
+    /**
+     * 把 IS_PENDING 置 0（文件改成正式名字）。如果媒体库里残留了同路径的旧记录
+     * （比如文件被别的工具直接删掉），会报 UNIQUE constraint failed，这时换个名字再试。
+     */
+    private fun publish(resolver: android.content.ContentResolver, uri: Uri, name: String) {
+        val base = name.substringBeforeLast('.'); val ext = name.substringAfterLast('.', "")
+        for (i in 0..5) {
+            val v = ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+                if (i > 0) {
+                    val alt = if (i < 5) "$base ($i)" else "$base (${System.currentTimeMillis()})"
+                    put(MediaStore.Downloads.DISPLAY_NAME, if (ext.isEmpty()) alt else "$alt.$ext")
+                }
+            }
+            try { resolver.update(uri, v, null, null); return }
+            catch (e: Exception) {
+                if ("UNIQUE" !in (e.message ?: "")) throw e
+                android.util.Log.w(BlueWhaleApp.TAG, "name clash for $name (try $i): ${e.message}")
+            }
+        }
+        throw Exception("文件名冲突，换了几个名字都没保存成功")
+    }
+
     private fun saveToDownloads(context: Context, src: File, mime: String): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
@@ -104,8 +127,7 @@ object Downloader {
             ?: throw Exception("无法写入“下载”文件夹")
         try {
             resolver.openOutputStream(uri)!!.use { o -> src.inputStream().use { it.copyTo(o, 1 shl 16) } }
-            values.clear(); values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+            publish(resolver, uri, src.name)
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             throw Exception("保存到“下载”文件夹失败：${e.message}")

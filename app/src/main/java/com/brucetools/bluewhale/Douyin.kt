@@ -144,6 +144,7 @@ object Douyin {
     /** 下载到 dir，返回文件。isCanceled 为 true 时抛 Downloader.Canceled。 */
     fun download(r: Resolved, dir: File, isCanceled: () -> Boolean, onProgress: (Float, String) -> Unit): File {
         val url = pickPlayable(r)
+        Log.i(TAG, "download ${r.id} from ${if ("/playwm/" in url) "watermarked" else "no-watermark"} url: $url")
         val safe = r.title.replace(Regex("""[\\/:*?"<>|\r\n\t]"""), "_").take(80).trim().ifEmpty { "douyin" }
         val out = File(dir, "$safe [${r.id}].mp4")
         val c = open(url, r.userAgent)
