@@ -1,7 +1,7 @@
 #!/bin/bash
 # Emulator smoke test: install, share a link into the app, wait for the file in Download/BlueWhale.
 set -x
-APK=$(ls android/app/build/outputs/apk/release/*x86_64*.apk | head -1)
+APK=$(ls ${APK_DIR:-android/app/build/outputs/apk/release}/*x86_64*.apk | head -1)
 adb install -r -g "$APK" || exit 1
 PKG=com.brucetools.bluewhale
 mkdir -p shots
