@@ -23,10 +23,15 @@
 
 直接视频链接、TikTok、YouTube、B站、抖音等（取决于平台当时的限制）。这是测试版，遇到下载不了的链接，欢迎在 Issues 里反馈。
 
+## 匿名使用统计
+
+为了知道有多少人在用，App 每天最多发一次匿名统计到 `https://feedback.brucetools.com/v1/ping`，内容只有：首次运行时随机生成的编号、软件名、版本号、安卓大版本（如 Android 13）。不发任何下载记录、链接、文件名或账号信息，服务器不存 IP。右上角「更多」→「匿名使用统计」可以关闭。代码见 `Stats.kt`。
+
 ## 技术说明
 
 - Kotlin + Jetpack Compose
 - 下载引擎：[youtubedl-android](https://github.com/yausername/youtubedl-android)（yt-dlp + ffmpeg，GPL-3.0）
+- B站：后台用不显示的 WebView 打开一次视频页，过完网站校验拿到 Cookie 再交给 yt-dlp（见 `Bili.kt`）
 - 保存位置用系统媒体库（MediaStore），不需要存储权限
 - 下载在前台服务里进行，切到后台也不会中断
 
