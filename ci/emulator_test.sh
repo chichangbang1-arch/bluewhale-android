@@ -35,7 +35,9 @@ SIZE=$(stat -c%s $UPD/test.apk); SHA=$(sha256sum $UPD/test.apk | cut -d' ' -f1)
 ENTRY="{\"url\":\"http://127.0.0.1:8765/test.apk\",\"sha256\":\"$SHA\",\"size\":$SIZE}"
 echo "{\"version\":\"9.9.9\",\"versionCode\":999,\"notes_zh\":\"CI 更新测试\",\"apks\":{\"x86_64\":$ENTRY,\"universal\":$ENTRY}}" > $UPD/latest-android.json
 cat $UPD/latest-android.json
-(cd $UPD && nohup python3 -m http.server 8765 >/dev/null 2>&1 &)
+python3 -m http.server 8765 --directory "$UPD" >/dev/null 2>&1 </dev/null &
+HTTP_PID=$!
+trap 'kill $HTTP_PID 2>/dev/null || true' EXIT
 sleep 2
 adb reverse tcp:8765 tcp:8765
 adb shell appops set $PKG REQUEST_INSTALL_PACKAGES allow
