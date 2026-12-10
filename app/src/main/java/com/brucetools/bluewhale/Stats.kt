@@ -35,8 +35,14 @@ object Stats {
     }
 
     /** 在后台线程调用。今天还没报过且没关 → 报一次。 */
+    private fun isEmulator(): Boolean {
+        val f = (Build.FINGERPRINT ?: "").lowercase()
+        return f.startsWith("generic") || "emulator" in f || "sdk_gphone" in f || "emu64" in f
+    }
+
     fun maybePing(c: Context) {
         if (!enabled(c)) return
+        if (isEmulator()) { Log.i(TAG, "emulator, skip"); return }   // 自动化测试不计入
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         if (prefs(c).getString("last", null) == today) return
         val body = JSONObject()

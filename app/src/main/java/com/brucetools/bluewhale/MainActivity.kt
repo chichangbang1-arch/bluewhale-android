@@ -33,6 +33,7 @@ import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 private val Navy = Color(0xFF061A33)
 private val Card = Color(0xFF0B2A4F)
@@ -45,6 +46,10 @@ private val Good = Color(0xFF7CE0A3)
 class MainActivity : ComponentActivity() {
     private val app get() = application as BlueWhaleApp
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private val updateRelease = mutableStateOf<Updater.Release?>(null)
+    private val updateProgress = mutableStateOf<Int?>(null)   // null = 还没开始下载
+    private val updateFile = mutableStateOf<File?>(null)
+    private var installPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,11 +62,66 @@ class MainActivity : ComponentActivity() {
                 )
             ) { Screen() }
         }
+        handleUpdateIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 从「安装未知应用」设置页回来：已允许就直接打开安装界面
+        val f = updateFile.value
+        if (installPending && f != null && packageManager.canRequestPackageInstalls()) {
+            installPending = false
+            Updater.install(this, f)
+        }
+    }
+
+    /** 启动时自动检查（每天一次）；自动化测试可用本机地址覆盖清单并自动开始下载。 */
+    private fun handleUpdateIntent(i: Intent?) {
+        val override = Updater.allowedOverride(i?.getStringExtra("bw_update_url"))
+        val auto = override != null && i?.getBooleanExtra("bw_update_auto", false) == true
+        checkUpdate(manual = false, override = override, autoStart = auto)
+    }
+
+    fun checkUpdate(manual: Boolean, override: String? = null, autoStart: Boolean = false) {
+        lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO) { Updater.check(this@MainActivity, auto = !manual, override = override) }
+            if (r == null) {
+                if (manual) Toast.makeText(this@MainActivity, "已是最新版本 v" + BuildConfigCompat.versionName(this@MainActivity), Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            updateRelease.value = r
+            if (autoStart) startUpdate(r)
+        }
+    }
+
+    private fun startUpdate(r: Updater.Release) {
+        updateProgress.value = 0
+        lifecycleScope.launch {
+            try {
+                val f = withContext(Dispatchers.IO) {
+                    Updater.download(this@MainActivity, r) { p -> runOnUiThread { updateProgress.value = p } }
+                }
+                updateFile.value = f
+                updateProgress.value = 100
+                doInstall(f)
+            } catch (e: Exception) {
+                updateProgress.value = null
+                Toast.makeText(this@MainActivity, e.message ?: "更新下载失败，请稍后重试", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun doInstall(f: File) {
+        if (!Updater.install(this, f)) {
+            installPending = true
+            Toast.makeText(this, "请在打开的设置里允许「蓝鲸」安装应用，然后返回", Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleShare(intent)
+        if (intent.hasExtra("bw_update_url")) handleUpdateIntent(intent)
     }
 
     /** 从别的 App 点“分享 → 蓝鲸下载”进来：直接加入下载。 */
@@ -119,6 +179,7 @@ class MainActivity : ComponentActivity() {
         var url by remember { mutableStateOf("") }
         var kind by remember { mutableStateOf(Kind.VIDEO) }
         var menu by remember { mutableStateOf(false) }
+        UpdateDialog()
 
         Column(
             Modifier.fillMaxSize().background(Navy).statusBarsPadding().navigationBarsPadding().imePadding()
@@ -141,6 +202,7 @@ class MainActivity : ComponentActivity() {
                 Box {
                     TextButton(onClick = { menu = true }) { Text("更多", color = Cyan) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("检查 App 更新") }, onClick = { menu = false; checkUpdate(manual = true) })
                         DropdownMenuItem(text = { Text("更新下载内核") }, onClick = { menu = false; updateEngine() })
                         DropdownMenuItem(text = { Text("清除已结束的记录") }, onClick = { menu = false; app.tasks.clearFinished() })
                         var stats by remember { mutableStateOf(Stats.enabled(this@MainActivity)) }
@@ -199,6 +261,40 @@ class MainActivity : ComponentActivity() {
                 items(tasks, key = { it.id }) { t -> TaskRow(t) }
             }
         }
+    }
+
+    @Composable
+    private fun UpdateDialog() {
+        val r = updateRelease.value ?: return
+        val progress = updateProgress.value
+        val file = updateFile.value
+        AlertDialog(
+            onDismissRequest = { if (progress == null || file != null) updateRelease.value = null },
+            title = { Text("发现新版本 v${r.versionName}") },
+            text = {
+                Column {
+                    if (r.notes.isNotBlank()) Text(r.notes, fontSize = 14.sp)
+                    if (progress != null && file == null) {
+                        Spacer(Modifier.height(12.dp))
+                        LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
+                        Text("正在下载 $progress%（${r.size / 1048576} MB）", color = InkSoft, fontSize = 12.sp)
+                    }
+                    if (file != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("已下载并核对，点「安装」完成升级（下载记录会保留）。", color = InkSoft, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = progress == null || file != null,
+                    onClick = { if (file != null) doInstall(file) else startUpdate(r) }
+                ) { Text(if (file != null) "安装" else "更新") }
+            },
+            dismissButton = {
+                if (progress == null) TextButton(onClick = { updateRelease.value = null }) { Text("以后再说") }
+            }
+        )
     }
 
     @Composable
