@@ -44,7 +44,13 @@ object Downloader {
                 throw Exception(e.message?.takeIf { it.any { ch -> ch.code > 127 } } ?: ("抖音下载失败：" + (e.message ?: e.javaClass.simpleName)))
             }
         }
-        val req = YoutubeDLRequest(task.url).apply {
+        val bili = Bili.isBili(task.url)
+        var biliCookie: String? = null
+        if (bili) {
+            if (Bili.needsCheck(context, task.url)) onProgress(0f, "正在通过 B站 验证（首次约 1 分钟）…")
+            biliCookie = Bili.cookie(context, task.url)
+        }
+        fun request(cookie: String?) = YoutubeDLRequest(task.url).apply {
             addOption("--no-playlist")
             addOption("--no-mtime")
             addOption("--newline")
@@ -60,10 +66,29 @@ object Downloader {
                 addOption("-f", "bv*[ext=mp4][vcodec^=avc]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b")
                 addOption("--merge-output-format", "mp4")
             }
+            if (bili) {
+                addOption("--http-chunk-size", "10M")   // 海外 CDN 整段请求 403，分块能下
+                cookie?.let { addOption("--cookies", Bili.writeCookieFile(it, context.cacheDir.resolve("bili").apply { mkdirs() }).absolutePath) }
+            }
+        }
+        fun exec(cookie: String?) = YoutubeDL.getInstance().execute(request(cookie), task.id) { progress, _, line ->
+            onProgress(progress.coerceIn(0f, 100f), line)
         }
         try {
-            YoutubeDL.getInstance().execute(req, task.id) { progress, _, line ->
-                onProgress(progress.coerceIn(0f, 100f), line)
+            try {
+                exec(biliCookie)
+            } catch (e: YoutubeDLException) {
+                val m = (e.message ?: "").lowercase()
+                if (!bili) throw e
+                if ("http error 412" in m) {
+                    // token 失效：重新过一次验证再试一次
+                    onProgress(0f, "正在重新通过 B站 验证…")
+                    Bili.forget(context)
+                    exec(Bili.cookie(context, task.url, force = true))
+                } else if ("http error 403" in m) {
+                    kotlinx.coroutines.delay(2000)
+                    exec(biliCookie)
+                } else throw e
             }
         } catch (e: YoutubeDL.CanceledException) {
             work.deleteRecursively()

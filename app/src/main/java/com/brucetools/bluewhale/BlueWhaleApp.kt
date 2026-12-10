@@ -32,6 +32,7 @@ class BlueWhaleApp : Application() {
         instance = this
         tasks = TaskStore(this)
         createChannel()
+        appScope.launch(Dispatchers.IO) { Stats.maybePing(this@BlueWhaleApp) }
         appScope.launch(Dispatchers.IO) {
             try {
                 YoutubeDL.getInstance().init(this@BlueWhaleApp)

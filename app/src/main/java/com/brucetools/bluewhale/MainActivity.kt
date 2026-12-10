@@ -143,6 +143,15 @@ class MainActivity : ComponentActivity() {
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("更新下载内核") }, onClick = { menu = false; updateEngine() })
                         DropdownMenuItem(text = { Text("清除已结束的记录") }, onClick = { menu = false; app.tasks.clearFinished() })
+                        var stats by remember { mutableStateOf(Stats.enabled(this@MainActivity)) }
+                        DropdownMenuItem(
+                            text = { Text("匿名使用统计：" + if (stats) "开" else "关") },
+                            onClick = {
+                                stats = !stats; Stats.setEnabled(this@MainActivity, stats)
+                                Toast.makeText(this@MainActivity,
+                                    if (stats) "已开启匿名使用统计（只含随机编号、版本和系统，不含下载记录）" else "已关闭匿名使用统计",
+                                    Toast.LENGTH_LONG).show()
+                            })
                     }
                 }
             }

@@ -23,13 +23,14 @@ if wait_files 1 240; then echo "DIRECT_MP4_OK"; else echo "DIRECT_MP4_FAIL"; fi
 adb exec-out screencap -p > shots/02_after_direct.png
 adb shell ls -la /sdcard/Download/BlueWhale
 # Real sites (GitHub's datacenter IPs are often blocked; results are informational)
-share "https://www.bilibili.com/video/BV1GJ411x7h7"
-wait_files 2 240 && echo "BILI_OK" || echo "BILI_FAIL"
+share "https://www.bilibili.com/video/BV1uk1izJEkg?t=83.4"
+wait_files 2 300 && echo "BILI_OK" || echo "BILI_FAIL"
 share "https://www.tiktok.com/@scout2015/video/6718335390845095173"
 wait_files 3 240 && echo "TIKTOK_OK" || echo "TIKTOK_FAIL"
 adb exec-out screencap -p > shots/03_final.png
 adb shell ls -la /sdcard/Download/BlueWhale
-adb logcat -d -s BlueWhale:* AndroidRuntime:E YoutubeDL:* | tail -200 > shots/logcat.txt
+adb logcat -d -s BlueWhale:* BlueWhale-Bili:* BlueWhale-Stats:* AndroidRuntime:E YoutubeDL:* | tail -300 > shots/logcat.txt
+grep -E "BlueWhale-(Bili|Stats)|AndroidRuntime" shots/logcat.txt | tail -40
 adb shell "run-as $PKG cat files/tasks.json" > shots/tasks.json
 cat shots/tasks.json | head -c 3000
 grep -q DIRECT_MP4_OK <(adb shell "ls /sdcard/Download/BlueWhale" ; echo) ; true
