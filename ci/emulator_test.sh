@@ -48,7 +48,16 @@ adb exec-out screencap -p > shots/04_update_installer.png
 adb logcat -d -s BlueWhale-Update:* | tail -20
 adb logcat -d -s BlueWhale-Update:* | grep -q "VERIFIED" && echo "UPDATE_VERIFY_OK" || echo "UPDATE_VERIFY_FAIL"
 adb logcat -d -s BlueWhale-Update:* | grep -q "installer opened" && echo "UPDATE_INSTALLER_OK" || echo "UPDATE_INSTALLER_FAIL"
-adb logcat -d -s BlueWhale:* BlueWhale-Bili:* BlueWhale-Stats:* BlueWhale-Update:* AndroidRuntime:E YoutubeDL:* | tail -300 > shots/logcat.txt
+# 压缩 / 转换（0.1.3）：App 用自带 ffmpeg 生成样片并逐项处理，结果写 logcat（MEDIA_*）
+adb shell am start -n $PKG/.MainActivity --ez bw_media_selftest true
+for i in $(seq 1 900); do adb logcat -d -s BlueWhale-Media:* | grep -q "MEDIA_SELFTEST_DONE" && break; sleep 1; done
+adb logcat -d -s BlueWhale-Media:* | grep "MEDIA_" | sed 's/^.*MEDIA_/MEDIA_/' | tee shots/media.txt
+adb shell ls -la /sdcard/Download/BlueWhale
+mcheck() { grep -q "^MEDIA_$1 OK" shots/media.txt && echo "CHECK_$1_OK" || echo "CHECK_$1_FAIL"; }
+for c in COMPRESS_SMALL COMPRESS_QUALITY CONVERT_MKV CONVERT_WEBM CONVERT_COPY MP3 M4A TRIM CANCEL; do mcheck $c; done
+grep -q "MEDIA_WECHAT_SMALLFILE FAIL status=already_small" shots/media.txt && echo "CHECK_WECHAT_SMALL_OK" || echo "CHECK_WECHAT_SMALL_FAIL"
+grep -q "MEDIA_CONVERT_COPY OK.*reencoded=false" shots/media.txt && echo "CHECK_COPY_NOREENCODE_OK" || echo "CHECK_COPY_NOREENCODE_FAIL"
+adb logcat -d -s BlueWhale:* BlueWhale-Bili:* BlueWhale-Stats:* BlueWhale-Update:* BlueWhale-Media:* AndroidRuntime:E YoutubeDL:* | tail -300 > shots/logcat.txt
 grep -E "BlueWhale-(Bili|Stats|Update)|AndroidRuntime" shots/logcat.txt | tail -40
 adb shell "run-as $PKG cat files/tasks.json" > shots/tasks.json
 cat shots/tasks.json | head -c 3000

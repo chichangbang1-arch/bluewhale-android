@@ -13,6 +13,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -50,6 +55,9 @@ class MainActivity : ComponentActivity() {
     private val updateProgress = mutableStateOf<Int?>(null)   // null = 还没开始下载
     private val updateFile = mutableStateOf<File?>(null)
     private var installPending = false
+    private val pickMedia = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) Media.load(app, uri)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,6 +71,14 @@ class MainActivity : ComponentActivity() {
             ) { Screen() }
         }
         handleUpdateIntent(intent)
+        handleMediaSelfTest(intent)
+    }
+
+    /** CI 模拟器自测压缩/转换（结果写 logcat 的 MEDIA_* 行）。 */
+    private fun handleMediaSelfTest(i: Intent?) {
+        if (i?.getBooleanExtra("bw_media_selftest", false) != true) return
+        i.removeExtra("bw_media_selftest")
+        app.appScope.launch { Media.selfTest(app) }
     }
 
     override fun onResume() {
@@ -122,6 +138,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         handleShare(intent)
         if (intent.hasExtra("bw_update_url")) handleUpdateIntent(intent)
+        handleMediaSelfTest(intent)
     }
 
     /** 从别的 App 点“分享 → 蓝鲸下载”进来：直接加入下载。 */
@@ -156,6 +173,14 @@ class MainActivity : ComponentActivity() {
             .onFailure { Toast.makeText(this, "没有能打开这个文件的应用", Toast.LENGTH_LONG).show() }
     }
 
+    private fun openUri(uri: Uri, mime: String, share: Boolean) {
+        val i = if (share) Intent(Intent.ACTION_SEND).apply { type = mime; putExtra(Intent.EXTRA_STREAM, uri) }
+        else Intent(Intent.ACTION_VIEW).apply { setDataAndType(uri, mime) }
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(Intent.createChooser(i, if (share) "分享到" else "打开方式")) }
+            .onFailure { Toast.makeText(this, "没有能打开这个文件的应用", Toast.LENGTH_LONG).show() }
+    }
+
     private fun updateEngine() {
         Toast.makeText(this, "正在更新下载内核…", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
@@ -180,6 +205,7 @@ class MainActivity : ComponentActivity() {
         var kind by remember { mutableStateOf(Kind.VIDEO) }
         var menu by remember { mutableStateOf(false) }
         UpdateDialog()
+        MediaDialog()
 
         Column(
             Modifier.fillMaxSize().background(Navy).statusBarsPadding().navigationBarsPadding().imePadding()
@@ -202,6 +228,9 @@ class MainActivity : ComponentActivity() {
                 Box {
                     TextButton(onClick = { menu = true }) { Text("更多", color = Cyan) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("压缩/转换手机里的视频") }, onClick = {
+                            menu = false; pickMedia.launch(arrayOf("video/*", "audio/*"))
+                        })
                         DropdownMenuItem(text = { Text("检查 App 更新") }, onClick = { menu = false; checkUpdate(manual = true) })
                         DropdownMenuItem(text = { Text("更新下载内核") }, onClick = { menu = false; updateEngine() })
                         DropdownMenuItem(text = { Text("清除已结束的记录") }, onClick = { menu = false; app.tasks.clearFinished() })
@@ -297,6 +326,80 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun MediaDialog() {
+        val u by Media.ui.collectAsState()
+        if (!u.open) return
+        Dialog(onDismissRequest = { Media.close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(color = Card, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(0.94f)) {
+                Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("压缩 / 转换", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(u.name, color = Ink, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    when {
+                        u.loading -> Text("正在读取视频…", color = InkSoft, fontSize = 12.sp)
+                        u.info != null -> Text(u.info!!.describe(), color = InkSoft, fontSize = 12.sp)
+                    }
+                    if (u.info != null) {
+                        val busy = u.running
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Media.Op.entries.forEach { op ->
+                                val enabled = !busy && (u.info!!.hasVideo || op == Media.Op.AUDIO || op == Media.Op.TRIM)
+                                FilterChip(selected = u.op == op, enabled = enabled, onClick = { Media.set { it.copy(op = op, result = null, error = "") } },
+                                    label = { Text(op.title) })
+                            }
+                        }
+                        when (u.op) {
+                            Media.Op.COMPRESS -> Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Media.Preset.entries.forEach { p ->
+                                    FilterChip(selected = u.preset == p, enabled = !busy, onClick = { Media.set { it.copy(preset = p) } },
+                                        label = { Column { Text(p.title, fontWeight = FontWeight.SemiBold); Text(p.desc, fontSize = 11.sp) } })
+                                }
+                            }
+                            Media.Op.CONVERT -> Text("转成 MP4（H.264 + AAC），手机、电脑、微信都能播。本来就是这种编码的只换封装，几秒钟就好。",
+                                color = InkSoft, fontSize = 12.sp)
+                            Media.Op.AUDIO -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("mp3" to "MP3", "m4a" to "M4A").forEach { (k, label) ->
+                                    FilterChip(selected = u.audioFmt == k, enabled = !busy, onClick = { Media.set { it.copy(audioFmt = k) } }, label = { Text(label) })
+                                }
+                            }
+                            Media.Op.TRIM -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(value = u.start, onValueChange = { v -> Media.set { it.copy(start = v) } }, enabled = !busy,
+                                        label = { Text("开始") }, placeholder = { Text("00:10") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = u.end, onValueChange = { v -> Media.set { it.copy(end = v) } }, enabled = !busy,
+                                        label = { Text("结束") }, placeholder = { Text("留空到结尾") }, singleLine = true, modifier = Modifier.weight(1f))
+                                }
+                                Text("能不重新编码就不重新编码（几秒钟、画质不变）；切点不准时自动精确裁剪。", color = InkSoft, fontSize = 12.sp)
+                            }
+                        }
+                        if (u.op == Media.Op.COMPRESS || u.op == Media.Op.CONVERT)
+                            Text("手机上压缩较慢，处理时请别关闭蓝鲸。结果存到“下载/BlueWhale”，原文件不动。", color = InkSoft, fontSize = 11.sp)
+                        if (busy) {
+                            LinearProgressIndicator(progress = { u.progress / 100f }, modifier = Modifier.fillMaxWidth(), color = Cyan)
+                            Text("${u.stage} ${u.progress}%", color = InkSoft, fontSize = 12.sp)
+                        }
+                    }
+                    val r = u.result
+                    if (u.error.isNotEmpty()) Text(u.error, color = Bad, fontSize = 13.sp)
+                    if (r != null) Text(r.message, color = if (r.ok) Good else if (r.status == "error") Bad else Ink, fontSize = 13.sp)
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (r?.ok == true && r.uri != null) {
+                            TextButton(onClick = { openUri(r.uri, r.mime, false) }) { Text("打开") }
+                            TextButton(onClick = { openUri(r.uri, r.mime, true) }) { Text("分享") }
+                        }
+                        if (u.running) OutlinedButton(onClick = { Media.cancel() }) { Text("取消") }
+                        else {
+                            TextButton(onClick = { Media.close() }) { Text("关闭", color = InkSoft) }
+                            if (u.info != null) Button(onClick = { Media.start(app) }) { Text("开始处理", fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Composable
     private fun TaskRow(t: DownloadTask) {
         Surface(color = Card, shape = RoundedCornerShape(12.dp)) {
@@ -312,11 +415,14 @@ class MainActivity : ComponentActivity() {
                     TaskStatus.FAILED -> Text("失败：${t.error}", color = Bad, fontSize = 12.sp)
                     TaskStatus.CANCELED -> Text("已取消", color = InkSoft, fontSize = 12.sp)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     when (t.status) {
                         TaskStatus.DONE -> {
                             TextButton(onClick = { openFile(t, false) }) { Text("打开") }
                             TextButton(onClick = { openFile(t, true) }) { Text("分享") }
+                            if (t.fileUri.isNotEmpty()) TextButton(onClick = {
+                                Media.load(app, Uri.parse(t.fileUri))
+                            }) { Text("压缩/转换") }
                         }
                         TaskStatus.RUNNING, TaskStatus.QUEUED -> TextButton(onClick = {
                             if (t.status == TaskStatus.RUNNING) Downloader.cancel(t.id)

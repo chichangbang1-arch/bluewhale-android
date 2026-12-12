@@ -140,7 +140,13 @@ object Downloader {
         throw Exception("文件名冲突，换了几个名字都没保存成功")
     }
 
-    private fun saveToDownloads(context: Context, src: File, mime: String): Uri {
+    /** 「下载/BlueWhale」里本 App 存的文件数（压缩/转换自测用）。 */
+    fun countSaved(context: Context): Int = runCatching {
+        context.contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Downloads._ID),
+            MediaStore.Downloads.RELATIVE_PATH + " LIKE ?", arrayOf("Download/$SUBDIR%"), null)?.use { it.count } ?: 0
+    }.getOrDefault(-1)
+
+    fun saveToDownloads(context: Context, src: File, mime: String): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, src.name)
